@@ -151,6 +151,9 @@ jobs:
             libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
             flatpak flatpak-builder elfutils
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+           org.freedesktop.Platform//24.08 \
+           org.freedesktop.Sdk//24.08
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
