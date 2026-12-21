@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          VERSION="${VERSION:-0.1.2}"
+          VERSION="${VERSION:-0.1.3}"
 
           APP_DIR="dist/dmg/rust-arcade.app"
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
@@ -118,7 +118,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${env:GITHUB_REF_NAME}" -replace '^v', ''
-          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.2" }
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.3" }
 
           choco install innosetup -y --no-progress
           $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
@@ -149,11 +149,11 @@ jobs:
           sudo apt-get install -y \
             pkg-config libudev-dev libasound2-dev libx11-dev libxi-dev \
             libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
-            flatpak flatpak-builder elfutils
+            flatpak flatpak-builder elfutils ffmpeg
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
-           org.freedesktop.Platform//24.08 \
-           org.freedesktop.Sdk//24.08
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
@@ -177,7 +177,11 @@ jobs:
                    flatpak-stage/share/icons/hicolor/512x512/apps
 
           cp target/x86_64-unknown-linux-gnu/release/rust-arcade flatpak-stage/bin/rust-arcade
-          cp packaging/icons/rust-arcade.png "flatpak-stage/share/icons/hicolor/512x512/apps/${APP_ID}.png"
+
+          # Flatpak rejects icons larger than 512x512
+          ffmpeg -y -i packaging/icons/rust-arcade.png \
+            -vf scale=512:512 -frames:v 1 -update 1 \
+            "flatpak-stage/share/icons/hicolor/512x512/apps/${APP_ID}.png"
 
           cat > "flatpak-stage/share/applications/${APP_ID}.desktop" <<EOF
           [Desktop Entry]
