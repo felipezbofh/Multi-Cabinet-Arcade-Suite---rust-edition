@@ -10,7 +10,7 @@ finish-args:
   - --socket=wayland
   - --socket=pulseaudio
   - --device=dri
-  - --udev=joysticks
+  - --device=all
 
 modules:
   - name: rust-arcade-staged
