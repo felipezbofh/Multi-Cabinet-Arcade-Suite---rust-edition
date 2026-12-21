@@ -1,0 +1,24 @@
+app-id: com.example.RustArcade
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+command: rust-arcade
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --udev=joysticks
+
+modules:
+  - name: rust-arcade-staged
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/rust-arcade /app/bin/rust-arcade
+      - install -Dm644 share/applications/com.example.RustArcade.desktop /app/share/applications/com.example.RustArcade.desktop
+      - install -Dm644 share/icons/hicolor/512x512/apps/com.example.RustArcade.png /app/share/icons/hicolor/512x512/apps/com.example.RustArcade.png
+    sources:
+      - type: dir
+        path: ../../flatpak-stage
