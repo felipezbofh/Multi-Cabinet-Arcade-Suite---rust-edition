@@ -48,7 +48,7 @@ cargo run --release --offline
 
 ## Downloads
 
-Prebuilt binaries for **Rust Arcade 16** are published on [GitHub Releases](https://github.com/felipezbofh/Multi-Cabinet-Arcade-Suite---rust-edition/releases) (tagged `v0.1.2` from the `Release Binaries` workflow):
+Prebuilt binaries for **Rust Arcade 16** are published on [GitHub Releases](https://github.com/felipezbofh/Multi-Cabinet-Arcade-Suite---rust-edition/releases) (tagged `v0.1.3` from the `Release Binaries` workflow):
 
 | Platform | Architecture | Archive |
 | :--- | :--- | :--- |
@@ -57,6 +57,6 @@ Prebuilt binaries for **Rust Arcade 16** are published on [GitHub Releases](http
 | Windows | `x86_64` | `rust-arcade-windows-x64.zip` |
 
 ### Quick Start from a Release
-1. Download the archive for your OS from the [v0.1.2 release](https://github.com/felipezbofh/Multi-Cabinet-Arcade-Suite---rust-edition/releases/tag/v0.1.2).
+1. Download the archive for your OS from the [v0.1.3 release](https://github.com/felipezbofh/Multi-Cabinet-Arcade-Suite---rust-edition/releases/tag/v0.1.3).
 2. Extract it (`tar -xzf ...` on macOS/Linux, or extract the `.zip` on Windows).
 3. Run `rust-arcade` (or `rust-arcade.exe` on Windows). 
