@@ -104,15 +104,22 @@ jobs:
         shell: pwsh
         run: |
           $version = "${env:GITHUB_REF_NAME}" -replace '^v', ''
-          $content = Get-Content -Path Cargo.toml -Raw
-          $updated = [regex]::Replace($content, '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`"", 1)
-          if ($updated -eq $content) {
-            throw "Could not update version in Cargo.toml"
-          }
-          Set-Content -Path Cargo.toml -Value $updated -NoNewline
-          if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"${version}`"")) {
-            throw "Cargo.toml version does not match tag ${env:GITHUB_REF_NAME}"
-          }
+          python - "$version" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*["\'][^"\']+["\']',
+              f'version = "{ver}"',
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit(f"Could not find package version in Cargo.toml (count={count})")
+          p.write_text(updated, encoding="utf-8")
+          PY
+          Select-String -Path Cargo.toml -Pattern "^version = `"${version}`"" | Out-Null
       - name: Build Windows release binary
         shell: pwsh
         env:
