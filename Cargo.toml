@@ -8,7 +8,7 @@ resolver = "2"
 [package]
 name = "rust-arcade"
 version = "${GITHUB_REF_NAME#v}"
-edition = "2026"
+edition = "2024"
 
 [dependencies]
 arcade-core = { path = "crates/arcade-core" }
