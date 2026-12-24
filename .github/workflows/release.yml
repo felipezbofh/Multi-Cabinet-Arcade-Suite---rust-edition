@@ -1,0 +1,226 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.toml matches tag version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+
+      - name: Build macOS release binary
+        run: cargo build --release --bin rust-arcade --target aarch64-apple-darwin
+
+      - name: Package macOS .app with icon and .dmg
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${VERSION:-0.1.3}"
+
+          APP_DIR="dist/dmg/rust-arcade.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/rust-arcade "$APP_DIR/Contents/MacOS/rust-arcade"
+
+          # Convert source PNG to .icns if present
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            mkdir -p RustArcade.iconset
+            for size in 16 32 128 256 512; do
+              sips -z "$size" "$size" packaging/icons/rust-arcade.png --out "RustArcade.iconset/icon_${size}x${size}.png" >/dev/null
+              double=$((size * 2))
+              sips -z "$double" "$double" packaging/icons/rust-arcade.png --out "RustArcade.iconset/icon_${size}x${size}@2x.png" >/dev/null
+            done
+            iconutil -c icns RustArcade.iconset -o "$APP_DIR/Contents/Resources/RustArcade.icns"
+          fi
+
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Rust Arcade</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.example.RustArcade</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>rust-arcade</string>
+            <key>CFBundleIconFile</key>
+            <string>RustArcade</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+          </dict>
+          </plist>
+          EOF
+
+          hdiutil create -volname "Rust Arcade" \
+            -srcfolder dist/dmg \
+            -ov -format UDZO \
+            "rust-arcade-macos-arm64.dmg"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: rust-arcade-macos-arm64.dmg
+
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.toml matches tag version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = "${env:GITHUB_REF_NAME}" -replace '^v', ''
+          if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"${version}`"")) {
+            throw "Cargo.toml version does not match tag ${env:GITHUB_REF_NAME}"
+          }
+
+      - name: Build Windows release binary
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: cargo build --release --bin rust-arcade --target x86_64-pc-windows-msvc
+
+      - name: Build Windows installer with Inno Setup
+        shell: pwsh
+        run: |
+          $version = "${env:GITHUB_REF_NAME}" -replace '^v', ''
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.3" }
+
+          choco install innosetup -y --no-progress
+          $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\rust-arcade.exe" "dist\rust-arcade.exe"
+
+          iscc "/DMyAppVersion=${version}" packaging\windows\installer.iss
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist\rust-arcade-windows-x64-setup.exe
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install Linux audio, udev, GUI, and Flatpak dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libx11-dev libxi-dev \
+            libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+            flatpak flatpak-builder elfutils ffmpeg
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.toml matches tag version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+
+      - name: Build Linux release binary
+        run: cargo build --release --bin rust-arcade --target x86_64-unknown-linux-gnu
+
+      - name: Stage Flatpak app files, icon, and bundle
+        shell: bash
+        run: |
+          APP_ID="com.example.RustArcade"
+          mkdir -p flatpak-stage/bin \
+                   flatpak-stage/share/applications \
+                   flatpak-stage/share/icons/hicolor/512x512/apps
+
+          cp target/x86_64-unknown-linux-gnu/release/rust-arcade flatpak-stage/bin/rust-arcade
+
+          # Flatpak rejects icons larger than 512x512
+          ffmpeg -y -i packaging/icons/rust-arcade.png \
+            -vf scale=512:512 -frames:v 1 -update 1 \
+            "flatpak-stage/share/icons/hicolor/512x512/apps/${APP_ID}.png"
+
+          cat > "flatpak-stage/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=${APP_ID}
+          Categories=Game;
+          EOF
+
+          flatpak-builder --user --force-clean --repo=repo flatpak-build packaging/linux/com.example.RustArcade.yml
+          flatpak build-bundle repo rust-arcade-linux-x64.flatpak "$APP_ID"
+
+      - name: Upload Linux Flatpak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: rust-arcade-linux-x64.flatpak
+
+  publish-release:
+    needs: [build-macos, build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
