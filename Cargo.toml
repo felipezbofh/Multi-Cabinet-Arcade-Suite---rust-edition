@@ -7,7 +7,7 @@ resolver = "2"
 
 [package]
 name = "rust-arcade"
-version = "${GITHUB_REF_NAME#v}"
+version = "0.1.4"
 edition = "2024"
 
 [dependencies]
