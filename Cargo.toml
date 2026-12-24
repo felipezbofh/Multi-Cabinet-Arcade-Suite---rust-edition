@@ -1,0 +1,26 @@
+[workspace]
+members = [
+    "crates/arcade-core",
+    "crates/arcade-games",
+]
+resolver = "2"
+
+[package]
+name = "rust-arcade"
+version = "0.1.4"
+edition = "2024"
+
+[dependencies]
+arcade-core = { path = "crates/arcade-core" }
+arcade-games = { path = "crates/arcade-games" }
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui = "0.31.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.dev.package.arcade-games]
+opt-level = 2
+
+[profile.release.package.arcade-games]
+opt-level = 1
+codegen-units = 16
