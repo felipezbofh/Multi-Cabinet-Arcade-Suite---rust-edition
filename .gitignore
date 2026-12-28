@@ -1,0 +1,7 @@
+target/
+roms/
+galaga.zip
+.DS_Store
+/target/
+*.zip
+*.swp
