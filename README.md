@@ -53,7 +53,7 @@ cargo run --release --offline
 
 Prebuilt binaries for **Rust Arcade 16** are published on [GitHub Releases](https://github.com/felipezbofh/Multi-Cabinet-Arcade-Suite---rust-edition/releases) 
 
-| Platform | Architecture | Archive | |
+| Platform | Architecture | Archive | comment |
 | :--- | :--- | :--- | |
 | macOS | Apple Silicon (`aarch64`) | `rust-arcade-macos-arm64.dmg` | run 'xattr -dr com.apple.quarantine /Applications/rust-arcade.app' once moved to Application folder |
 | Linux | `x86_64` | `rust-arcade-linux-x64.tar.gz` | |
