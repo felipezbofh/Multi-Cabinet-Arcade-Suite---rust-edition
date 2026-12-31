@@ -1,0 +1,532 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+      - name: Sync Cargo.toml version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{ver}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Could not find package version in Cargo.toml"
+          p.write_text(updated, encoding="utf-8")
+          PY
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+      - name: Build macOS release binary
+        run: cargo build --release --bin rust-arcade --target aarch64-apple-darwin
+      - name: Package macOS .app with icon and .dmg
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${VERSION:-0.1.6}"
+          APP_DIR="dist/dmg/rust-arcade.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/rust-arcade "$APP_DIR/Contents/MacOS/rust-arcade"
+          chmod +x "$APP_DIR/Contents/MacOS/rust-arcade"
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            mkdir -p RustArcade.iconset
+            for size in 16 32 128 256 512; do
+              sips -z "$size" "$size" packaging/icons/rust-arcade.png --out "RustArcade.iconset/icon_${size}x${size}.png" >/dev/null
+              double=$((size * 2))
+              sips -z "$double" "$double" packaging/icons/rust-arcade.png --out "RustArcade.iconset/icon_${size}x${size}@2x.png" >/dev/null
+            done
+            iconutil -c icns RustArcade.iconset -o "$APP_DIR/Contents/Resources/RustArcade.icns"
+          fi
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Rust Arcade</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.example.RustArcade</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>rust-arcade</string>
+            <key>CFBundleIconFile</key>
+            <string>RustArcade</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep --sign - "$APP_DIR"
+          codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+          ln -sfn /Applications dist/dmg/Applications
+          hdiutil create -volname "Rust Arcade" \
+            -srcfolder dist/dmg \
+            -ov -format UDZO \
+            "rust-arcade-macos-arm64.dmg"
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg
+          path: rust-arcade-macos-arm64.dmg
+
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+      - name: Sync Cargo.toml version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $content = Get-Content -Path Cargo.toml -Raw
+          $pattern = '(?m)^(version\s*=\s*)["''][^"''\r\n]+["'']'
+          if ($content -notmatch $pattern) {
+            throw "Could not find package version in Cargo.toml"
+          }
+          $updated = [regex]::Replace($content, $pattern, "`${1}`"$version`"", 1)
+          [System.IO.File]::WriteAllText((Resolve-Path Cargo.toml), $updated, [System.Text.UTF8Encoding]::new($false))
+          Select-String -Path Cargo.toml -Pattern "^version = `"$version`"" | Out-Null
+      - name: Build Windows release binary
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: cargo build --release --bin rust-arcade --target x86_64-pc-windows-msvc
+      - name: Build Windows installer with Inno Setup
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = "0.1.6" }
+          choco install innosetup -y --no-progress
+          $env:PATH += ";C:\Program Files (x86)\Inno Setup 6"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\rust-arcade.exe" "dist\rust-arcade.exe"
+          iscc "/DMyAppVersion=${version}" packaging\windows\installer.iss
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: dist\rust-arcade-windows-x64-setup.exe
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Install Linux audio, udev, GUI, and Flatpak dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libx11-dev libxi-dev \
+            libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+            flatpak flatpak-builder elfutils ffmpeg
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+      - name: Sync Cargo.toml version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{ver}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Could not find package version in Cargo.toml"
+          p.write_text(updated, encoding="utf-8")
+          PY
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+      - name: Build Linux release binary
+        run: cargo build --release --bin rust-arcade --target x86_64-unknown-linux-gnu
+      - name: Stage Flatpak app files, icon, and bundle
+        shell: bash
+        run: |
+          APP_ID="com.example.RustArcade"
+          mkdir -p flatpak-stage/bin \
+            flatpak-stage/share/applications \
+            flatpak-stage/share/icons/hicolor/512x512/apps
+          cp target/x86_64-unknown-linux-gnu/release/rust-arcade flatpak-stage/bin/rust-arcade
+          ffmpeg -y -i packaging/icons/rust-arcade.png \
+            -vf scale=512:512 -frames:v 1 -update 1 \
+            "flatpak-stage/share/icons/hicolor/512x512/apps/${APP_ID}.png"
+          cat > "flatpak-stage/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=${APP_ID}
+          Categories=Game;
+          EOF
+          flatpak-builder --user --force-clean --repo=repo flatpak-build packaging/linux/com.example.RustArcade.yml
+          flatpak build-bundle repo rust-arcade-linux-x64.flatpak "$APP_ID"
+      - name: Upload Linux Flatpak artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-flatpak
+          path: rust-arcade-linux-x64.flatpak
+
+  build-linux-packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libx11-dev libxi-dev \
+            libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+            dpkg-dev rpm ffmpeg
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+      - name: Sync Cargo.toml version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{ver}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Could not find package version in Cargo.toml"
+          p.write_text(updated, encoding="utf-8")
+          PY
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+      - name: Build Linux release binary
+        run: cargo build --release --bin rust-arcade --target x86_64-unknown-linux-gnu
+      - name: Build tar.gz, .deb, and .rpm archives
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${VERSION:-0.1.6}"
+          BIN_PATH="target/x86_64-unknown-linux-gnu/release/rust-arcade"
+          APP_ID="com.example.RustArcade"
+          mkdir -p pkg-out
+
+          # 1. tar.gz archive
+          TAR_DIR="rust-arcade-${VERSION}-linux-x86_64"
+          rm -rf "$TAR_DIR"
+          mkdir -p "$TAR_DIR/bin" "$TAR_DIR/share/applications" "$TAR_DIR/share/icons/hicolor/512x512/apps"
+          cp "$BIN_PATH" "$TAR_DIR/bin/rust-arcade"
+          chmod 755 "$TAR_DIR/bin/rust-arcade"
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            ffmpeg -y -i packaging/icons/rust-arcade.png \
+              -vf scale=512:512 -frames:v 1 -update 1 \
+              "$TAR_DIR/share/icons/hicolor/512x512/apps/${APP_ID}.png" >/dev/null 2>&1
+          fi
+          cat > "$TAR_DIR/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=${APP_ID}
+          Categories=Game;
+          EOF
+          tar -czf "pkg-out/rust-arcade-${VERSION}-linux-x86_64.tar.gz" "$TAR_DIR"
+
+          # 2. .deb package
+          DEB_ROOT="pkg-deb"
+          rm -rf "$DEB_ROOT"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/pixmaps"
+          cp "$BIN_PATH" "$DEB_ROOT/usr/bin/rust-arcade"
+          chmod 755 "$DEB_ROOT/usr/bin/rust-arcade"
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            cp packaging/icons/rust-arcade.png "$DEB_ROOT/usr/share/pixmaps/rust-arcade.png"
+          fi
+          cat > "$DEB_ROOT/usr/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=rust-arcade
+          Categories=Game;
+          EOF
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: rust-arcade
+          Version: ${VERSION}
+          Section: games
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Multi-Cabinet Arcade Suite <noreply@example.com>
+          Description: Multi-Cabinet Arcade Suite (Rust Edition)
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "pkg-out/rust-arcade_${VERSION}_amd64.deb"
+
+          # 3. .rpm package
+          RPM_TOP="$PWD/pkg-rpm"
+          rm -rf "$RPM_TOP"
+          mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$RPM_TOP/SPECS/rust-arcade.spec" <<EOF
+          Name:           rust-arcade
+          Version:        ${VERSION}
+          Release:        1
+          Summary:        Multi-Cabinet Arcade Suite (Rust Edition)
+          License:        MIT
+          BuildArch:      x86_64
+
+          %description
+          Multi-Cabinet Arcade Suite (Rust Edition).
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          mkdir -p %{buildroot}/usr/share/applications
+          cp "$PWD/${BIN_PATH}" %{buildroot}/usr/bin/rust-arcade
+          chmod 755 %{buildroot}/usr/bin/rust-arcade
+          cat > %{buildroot}/usr/share/applications/${APP_ID}.desktop <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=rust-arcade
+          Categories=Game;
+          DESKTOP
+
+          %files
+          /usr/bin/rust-arcade
+          /usr/share/applications/${APP_ID}.desktop
+          EOF
+          rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/rust-arcade.spec"
+          find "$RPM_TOP/RPMS" -type f -name "*.rpm" -exec cp {} "pkg-out/rust-arcade-${VERSION}-1.x86_64.rpm" \;
+      - name: Upload Linux .deb, .rpm, and .tar.gz artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: pkg-out/*
+
+  build-linux-arm64-packages:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libx11-dev libxi-dev \
+            libgl1-mesa-dev libxkbcommon-dev libwayland-dev \
+            dpkg-dev rpm ffmpeg
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+      - name: Sync Cargo.toml version with tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          p = pathlib.Path("Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{ver}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Could not find package version in Cargo.toml"
+          p.write_text(updated, encoding="utf-8")
+          PY
+          grep -q "^version = \"${VERSION}\"" Cargo.toml
+      - name: Build Linux ARM64 release binary
+        run: cargo build --release --bin rust-arcade --target aarch64-unknown-linux-gnu
+      - name: Build ARM64 tar.gz, .deb, and .rpm archives
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${VERSION:-0.1.6}"
+          BIN_PATH="target/aarch64-unknown-linux-gnu/release/rust-arcade"
+          APP_ID="com.example.RustArcade"
+          mkdir -p pkg-out
+
+          # 1. tar.gz archive
+          TAR_DIR="rust-arcade-${VERSION}-linux-aarch64"
+          rm -rf "$TAR_DIR"
+          mkdir -p "$TAR_DIR/bin" "$TAR_DIR/share/applications" "$TAR_DIR/share/icons/hicolor/512x512/apps"
+          cp "$BIN_PATH" "$TAR_DIR/bin/rust-arcade"
+          chmod 755 "$TAR_DIR/bin/rust-arcade"
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            ffmpeg -y -i packaging/icons/rust-arcade.png \
+              -vf scale=512:512 -frames:v 1 -update 1 \
+              "$TAR_DIR/share/icons/hicolor/512x512/apps/${APP_ID}.png" >/dev/null 2>&1
+          fi
+          cat > "$TAR_DIR/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=${APP_ID}
+          Categories=Game;
+          EOF
+          tar -czf "pkg-out/rust-arcade-${VERSION}-linux-aarch64.tar.gz" "$TAR_DIR"
+
+          # 2. .deb package
+          DEB_ROOT="pkg-deb"
+          rm -rf "$DEB_ROOT"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/pixmaps"
+          cp "$BIN_PATH" "$DEB_ROOT/usr/bin/rust-arcade"
+          chmod 755 "$DEB_ROOT/usr/bin/rust-arcade"
+          if [ -f "packaging/icons/rust-arcade.png" ]; then
+            cp packaging/icons/rust-arcade.png "$DEB_ROOT/usr/share/pixmaps/rust-arcade.png"
+          fi
+          cat > "$DEB_ROOT/usr/share/applications/${APP_ID}.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=rust-arcade
+          Categories=Game;
+          EOF
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: rust-arcade
+          Version: ${VERSION}
+          Section: games
+          Priority: optional
+          Architecture: arm64
+          Maintainer: Multi-Cabinet Arcade Suite <noreply@example.com>
+          Description: Multi-Cabinet Arcade Suite (Rust Edition)
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "pkg-out/rust-arcade_${VERSION}_arm64.deb"
+
+          # 3. .rpm package
+          RPM_TOP="$PWD/pkg-rpm"
+          rm -rf "$RPM_TOP"
+          mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$RPM_TOP/SPECS/rust-arcade.spec" <<EOF
+          Name:           rust-arcade
+          Version:        ${VERSION}
+          Release:        1
+          Summary:        Multi-Cabinet Arcade Suite (Rust Edition)
+          License:        MIT
+          BuildArch:      aarch64
+
+          %description
+          Multi-Cabinet Arcade Suite (Rust Edition).
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          mkdir -p %{buildroot}/usr/share/applications
+          cp "$PWD/${BIN_PATH}" %{buildroot}/usr/bin/rust-arcade
+          chmod 755 %{buildroot}/usr/bin/rust-arcade
+          cat > %{buildroot}/usr/share/applications/${APP_ID}.desktop <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Rust Arcade
+          Exec=rust-arcade
+          Icon=rust-arcade
+          Categories=Game;
+          DESKTOP
+
+          %files
+          /usr/bin/rust-arcade
+          /usr/share/applications/${APP_ID}.desktop
+          EOF
+          rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/rust-arcade.spec"
+          find "$RPM_TOP/RPMS" -type f -name "*.rpm" -exec cp {} "pkg-out/rust-arcade-${VERSION}-1.aarch64.rpm" \;
+      - name: Upload Linux ARM64 .deb, .rpm, and .tar.gz artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-packages
+          path: pkg-out/*
+
+  publish-release:
+    needs: [build-macos, build-windows, build-linux, build-linux-packages, build-linux-arm64-packages]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## macOS (Apple Silicon) Installation
+
+            This release is ad-hoc signed and not notarized with an Apple Developer ID, so macOS browsers attach a quarantine flag on download.
+
+            **Option A — Downloaded via browser:**
+            1. Open `rust-arcade-macos-arm64.dmg` and drag `rust-arcade.app` into **Applications**.
+            2. Clear the browser quarantine attribute once in Terminal:
+               ```bash
+               xattr -dr com.apple.quarantine /Applications/rust-arcade.app
+               ```
+
+            **Option B — Download via Terminal (skips browser quarantine):**
+            ```bash
+            curl -fL "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/rust-arcade-macos-arm64.dmg" -o ~/Downloads/rust-arcade-macos-arm64.dmg
+            open ~/Downloads/rust-arcade-macos-arm64.dmg
+            ```
+
+            ## Raspberry Pi / ARM64 Linux Installation
+
+            Install the `.deb` package on Raspberry Pi OS (64-bit) / Debian / Ubuntu ARM64:
+            ```bash
+            sudo apt install ./rust-arcade_*_arm64.deb
+            ```
+            Or extract the portable archive:
+            ```bash
+            tar -xzf rust-arcade-*-linux-aarch64.tar.gz
+            ./rust-arcade-*-linux-aarch64/bin/rust-arcade
+            ```
